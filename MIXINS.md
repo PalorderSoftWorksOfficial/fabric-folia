@@ -1,6 +1,6 @@
 # Mixin inventory
 
-Fabric-Folia uses mixins only at interception points not exposed by the Fabric lifecycle/command APIs. The configuration is `fabric/src/main/resources/fabricfolia.mixins.json`; it declares `required: true` and `defaultRequire: 1`, and lists exactly 29 mixins. The source tree contains the same 29 classes, with no additional mixin class outside the register. The candidate verifier also checks that every declared mixin class is present in the built JAR.
+Fabric-Folia uses mixins only at interception points not exposed by the Fabric lifecycle/command APIs. The configuration is `fabric/src/main/resources/fabricfolia.mixins.json`; it declares `required: true` and `defaultRequire: 1`, and lists exactly 31 mixins. The source tree contains the same 31 classes, with no additional mixin class outside the register. The candidate verifier also checks that every declared mixin class is present in the built JAR.
 
 This inventory describes source intent. It does not prove that an injection applies on a live 26.2 server. A dedicated-server boot that reports successful application of every required mixin remains a production release gate.
 
@@ -12,6 +12,7 @@ This inventory describes source intent. It does not prove that an injection appl
 | `ConnectionPacketDispatchMixin` | `Connection.runOnceConnected`; enters and exits the NETWORK ownership context around packet dispatch | Player path |
 | `DistanceManagerTrackingMixin` | `DistanceManager.addPlayer`, `removePlayer`, `runAllUpdates`; serializes ticket/tracking operations | Chunk ownership safety |
 | `EntityMixin` | Entity position/removal lifecycle hooks and optional collision optimization | Entity tracking / optional optimization |
+| `EntityMoveBudgetMixin` | `Entity.move`, `Entity.isInWall` HEAD; refuses unbudgeted server-thread player chunk touches (opt-in movement budget) | `gameplay.move-chunk-budget` (default off) |
 | `EntityGetterMixin` | `EntityGetter.getEntityCollisions`; routes the hitbox query through the per-section hard-hitbox index when the vanilla override layer is on | `patches.override-vanilla` + `hard-hitbox-entity-collision` (default off) |
 | `EntitySectionMixin` | `EntitySection.getEntities` (both overloads); serves from / maintains the per-section hard-hitbox index | `patches.override-vanilla` + `hard-hitbox-entity-collision` (default off) |
 | `EntityTeleportMixin` | `Entity.teleport(TeleportTransition)` capture and destination routing | Teleport path |
@@ -32,6 +33,7 @@ This inventory describes source intent. It does not prove that an injection appl
 | `ServerConnectionTickMixin` | `ServerConnectionListener.tick`; stages eligible connection ticks when the player-path gate is enabled | `gameplay.stage-player-path` |
 | `ServerLevelTickMixin` | `ServerLevel.tick` begin/end; marks the scheduled-tick drain window so `LevelTicksTickMixin` stages only drain bodies | Scheduled tick integration |
 | `ServerLevelUnloadMixin` | `ServerLevel.unload`; detaches world regionizer state | World lifecycle |
+| `ServerPlayerDoTickBudgetMixin` | `ServerPlayer.doTick` HEAD; skips the tick's player physics when the movement budget refuses (tracking untouched) | `gameplay.move-chunk-budget` (default off) |
 | `ServerPlayerTeleportMixin` | `ServerPlayer.teleport(TeleportTransition)` override | Player teleport path |
 | `ServerPlayerTickMixin` | Server-player tick couplings such as chunk-view movement and game-mode tick | Player path / server-thread deferral |
 | `TicketStorageMixin` | TicketStorage ticket mutation methods; defers cross-context ticket changes | Chunk ticket safety |
@@ -326,3 +328,23 @@ callers (server thread, unregistered containers) run vanilla unchanged.
 | Transformation | region workers: chunk present at the status returns inline; holder absent with `create=false` answers `null` inline (vanilla's own absent answer, no join); `create=true` misses and present-but-below-status reads fall through to the vanilla join (upgrade semantics unchanged) |
 | Why this seam | vanilla routes every off-thread `getChunk` through `supplyAsync(mainThreadExecutor).join` — a worker join on an unticketed far chunk needs ticket-gated promotion from the server tick the quiesce barrier is holding, which never completes: the fail-safe spins forever and the server freezes without recovery. The `null` short-circuit removes the whole park class (decision table pinned in `WorkerChunkProbeTest`) |
 | Effect when disarmed / gate off | every worker miss parks on the join; the barrier pump completes ticketed loads transiently, unticketed ones never |
+
+### EntityMoveBudgetMixin
+
+| Field | Value |
+|---|---|
+| Class | `fabricfolia.mixins.json` → `EntityMoveBudgetMixin` |
+| Target | `Entity.move(MoverType, Vec3)` HEAD (`@Inject`, cancellable); `Entity.isInWall()` HEAD (`@Inject`, cancellable) |
+| Transformation | server-thread `ServerPlayer` touches probe the destination bounding box with the non-loading chunk query and refuse when the per-tick budget is spent (move skips the tick, `isInWall` answers false); every admitted touch is timed at method exit and a slow one freezes admissions (cooldown) |
+| Why this seam | `move` collision lookups and `isInWall` suffocation checks reach `ServerChunkCache.getChunk`, which parks the server thread in `managedBlock` until worldgen finishes — two live watchdog kills with those frames; gating the callers bounds the wait instead of the watchdog |
+| Effect when disarmed / gate off | vanilla movement physics; one volatile read per touch |
+
+### ServerPlayerDoTickBudgetMixin
+
+| Field | Value |
+|---|---|
+| Class | `fabricfolia.mixins.json` → `ServerPlayerDoTickBudgetMixin` |
+| Target | `ServerPlayer.doTick()` HEAD (`@Inject`, cancellable) |
+| Transformation | same admission helper as `EntityMoveBudgetMixin`: a refused tick skips the whole tick's player physics (travel, block effects, suffocation). The entity-pass `ServerPlayer.tick` is untouched, so chunk-ticket tracking (`ServerChunkCache.move`) keeps running and loading demand is never cut off |
+| Why this seam | per-call gating is unwinnable — `aiStep` alone contains several more chunk-touching lookups (`travel`, `applyEffectsFromBlocks`, …), each named by a later watchdog dump. All per-tick player physics funnels through `doTick`, so one seam covers the whole class |
+| Effect when disarmed / gate off | vanilla player tick; bookkeeping and tracking unaffected either way |

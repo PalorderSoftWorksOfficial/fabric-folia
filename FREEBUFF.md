@@ -91,6 +91,31 @@
   rehomes it to `MinecraftServer.processPacketsAndTick` on the server thread,
   where `PlayerList.respawn` can safely build its replacement player and mutate
   global state.
+- **Movement chunk budget (opt-in via `gameplay.move-chunk-budget`, default off):**
+  fast travel into fresh land killed the server inside synchronous chunk
+  generation — `Entity.move` collision lookups and `Entity.isInWall`
+  suffocation checks reach `ServerChunkCache.getChunk`, which parks the
+  server thread in `managedBlock` until worldgen finishes (three live
+  watchdog kills, same frames: move, `isInWall`, then `travel`/`aiStep`
+  funnels). The budget admits only what the tick has left, counted with
+  the non-loading `getChunkNow` probe: a count cap per tick
+  (`gameplay.move-chunks-per-tick`, default 16, validated 1-256) plus a
+  slow-generation cooldown (an admitted touch slower than 200ms freezes
+  admissions for ten ticks, measured at method exit). A refused touch is
+  skipped for the tick and retried by the next packet/physics tick — no
+  queue, bounded memory; backpressure lands on travel speed, not on the
+  watchdog. Seams: `EntityMoveBudgetMixin` (`Entity.move`,
+  `Entity.isInWall`) for the packet path, `ServerPlayerDoTickBudgetMixin`
+  (`ServerPlayer.doTick`) for the whole per-tick physics funnel; the
+  entity-pass `ServerPlayer.tick` is untouched so chunk-ticket tracking
+  keeps running and loading demand is never cut off. Loaded terrain
+  always admits free; region workers bypass; requires `patches.enabled`
+  (fail-closed with the layer). Metrics line in the boot/health log:
+  admitted / deferred / ticks-over-budget / queue peak / worst tick /
+  cap / remaining / cooldown. Live proof: 300-hop RCON teleport storm
+  (+500 blocks every 0.05s into fresh land) passes with the budget on
+  (no kill, no crawl dumps, recovery TPS 20.00) and still watchdog-kills
+  with it off.
 - **Transitions (accepted at E3, E4 pending):** `RegionTransitions`
   (`fabric/.../engine/RegionTransitions.java`) routes teleports to the destination
   context (region queue, the global scheduler for unowned chunks, or a server-thread

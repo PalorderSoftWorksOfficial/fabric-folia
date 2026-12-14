@@ -48,6 +48,8 @@ public final class ConfigSchema {
 	public static final String KEY_METRICS = "diagnostics.metrics";
 	public static final String KEY_WATCHDOG = "diagnostics.watchdog";
 	public static final String KEY_PLAYER_PATH = "gameplay.stage-player-path";
+	public static final String KEY_MOVE_CHUNK_BUDGET = "gameplay.move-chunk-budget";
+	public static final String KEY_MOVE_CHUNKS_PER_TICK = "gameplay.move-chunks-per-tick";
 	public static final String KEY_PATCHES_ENABLED = "patches.enabled";
 	public static final String KEY_OVERRIDE_VANILLA = "patches.override-vanilla";
 	public static final String KEY_PATCH_ENTITY_TICK = "patches.minecraft.entity-tick-optimization";
@@ -388,6 +390,42 @@ public final class ConfigSchema {
 				"Performance: one region-queue enqueue per player per tick.",
 				"Experimental: yes. Restart required: yes."
 		}));
+
+		add(opt(KEY_MOVE_CHUNK_BUDGET, Boolean.class, Boolean.FALSE, v -> v, new String[] {
+				"Cap synchronous chunk work per tick for player movement. When a",
+				"player move (or wall check) would synchronously generate more",
+				"chunks than the tick has left, the move is skipped for this tick",
+				"and retried on a later tick once chunk loading catches up.",
+				"Loaded terrain is never affected: moves that touch no unloaded",
+				"chunk are always admitted free.",
+				"",
+				"What it does: bounds the server-thread chunk-generation storms",
+				"that fast travel into fresh terrain causes (the watchdog-kill",
+				"shape: getChunk managedBlock under Entity.move/isInWall).",
+				"Travel over fresh land slows to chunk-generation speed instead",
+				"of killing the server. No queue, no replay: the next client",
+				"packet or physics tick retries the move.",
+				"",
+				"Default: false (vanilla pacing, unchanged).",
+				"Valid values: true, false",
+				"Requires: patches.enabled (global patch switch).",
+				"Experimental: yes. Restart required: yes."
+			}));
+
+		add(opt(KEY_MOVE_CHUNKS_PER_TICK, Integer.class, 16, v -> {
+				if (v < 1 || v > 256) {
+					throw new ConfigException(String.format(
+							"move-chunks-per-tick must be between 1 and 256 (got %d)", v));
+				}
+				return v;
+			}, new String[] {
+				"Synchronous chunk generations admitted per tick for player",
+				"movement while gameplay.move-chunk-budget is on.",
+				"",
+				"Default: 16",
+				"Valid values: 1-256",
+				"Restart required: yes."
+			}));
 
 		add(opt(KEY_PATCHES_ENABLED, Boolean.class, Boolean.TRUE, v -> v, new String[] {
 				"FabricFolia performance patches (the toggleable optimization layer).",

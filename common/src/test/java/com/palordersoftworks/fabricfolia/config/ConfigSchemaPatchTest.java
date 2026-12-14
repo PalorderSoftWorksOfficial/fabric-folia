@@ -31,4 +31,10 @@ class ConfigSchemaPatchTest {
         assertEquals(Boolean.FALSE, ConfigSchema.get().option(ConfigSchema.KEY_PLAYER_PATH).defaultValue());
     }
 
+    @Test
+    void moveChunkBudgetIsOptInByDefault() {
+        assertEquals(Boolean.FALSE, ConfigSchema.get().option(ConfigSchema.KEY_MOVE_CHUNK_BUDGET).defaultValue());
+        assertEquals(16, ConfigSchema.get().option(ConfigSchema.KEY_MOVE_CHUNKS_PER_TICK).defaultValue());
+    }
+
 }

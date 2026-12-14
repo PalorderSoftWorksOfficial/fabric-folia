@@ -607,6 +607,7 @@ public final class FabricFoliaEngine {
 		lastTickPhaseStartNanos = begin;
 		thisTickQuiesceNanos = 0L;
 		tickWorkRecorded = false;
+		com.palordersoftworks.fabricfolia.engine.RegionPlayerRouting.beginMoveBudgetTick();
 		throwPendingReplayFailure();
 		com.palordersoftworks.fabricfolia.scheduler.WorkerPool pool = workerPool();
 		if (pool == null) {
@@ -1095,6 +1096,26 @@ public final class FabricFoliaEngine {
 	public Boolean playerPathGate() {
 		Object value = config.valueOrNull(com.palordersoftworks.fabricfolia.config.ConfigSchema.KEY_PLAYER_PATH);
 		return value instanceof Boolean b ? b : null;
+	}
+
+	/**
+	 * Whether the per-tick player-movement chunk budget applies. All three
+	 * must hold: the global patch switch (fail-closed with the rest of the
+	 * layer), the explicit opt-in (default off), and a live engine.
+	 */
+	public boolean moveChunkBudgetActive() {
+		if (!config.patchesEnabled()) {
+			return false;
+		}
+		Object gate = config.valueOrNull(com.palordersoftworks.fabricfolia.config.ConfigSchema.KEY_MOVE_CHUNK_BUDGET);
+		return gate instanceof Boolean b && b;
+	}
+
+	/** @return admitted synchronous chunk generations per movement tick. */
+	public int moveChunksPerTickOrDefault() {
+		Object value = config.valueOrNull(com.palordersoftworks.fabricfolia.config.ConfigSchema.KEY_MOVE_CHUNKS_PER_TICK);
+		int cap = value instanceof Integer i ? i : 16;
+		return Math.max(1, Math.min(1024, cap));
 	}
 
 	/** @return the shared worker pool (worker/busy diagnostics, shutdown wiring). */

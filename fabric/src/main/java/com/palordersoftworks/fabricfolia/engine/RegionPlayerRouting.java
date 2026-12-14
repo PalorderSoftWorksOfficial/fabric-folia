@@ -28,8 +28,10 @@ import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCreativeModeSlotPacket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.phys.AABB;
 
 /**
  * Region routing for the player path (mandate §11): the machinery the
@@ -419,13 +421,131 @@ public final class RegionPlayerRouting {
 	}
 
 	/** One-line summary for {@code /folia metrics}. */
+		private static volatile boolean moveBudgetEnabled;
+	private static volatile com.palordersoftworks.fabricfolia.scheduler.ChunkWorkBudget moveBudget;
+
+	/**
+	 * Tick-start reset for the movement chunk budget (server thread, once per
+	 * tick from {@code FabricFoliaEngine.beginTickPhase}). Refreshes the
+	 * enabled flag and per-tick cap from the engine gates, so no per-move
+	 * config lookup happens on the hot path.
+	 */
+	public static void beginMoveBudgetTick() {
+		FabricFoliaEngine engine = FabricFoliaMod.engine();
+		boolean on = engine != null && engine.moveChunkBudgetActive();
+		moveBudgetEnabled = on;
+		if (!on) {
+			moveBudget = null;
+			return;
+		}
+		int cap = engine.moveChunksPerTickOrDefault();
+		com.palordersoftworks.fabricfolia.scheduler.ChunkWorkBudget budget = moveBudget;
+		if (budget == null || budget.perTick() != cap) {
+			budget = new com.palordersoftworks.fabricfolia.scheduler.ChunkWorkBudget(cap);
+			moveBudget = budget;
+		}
+		budget.beginTick();
+	}
+
+	/**
+	 * Admission check for a player chunk touch (move collision or wall check).
+	 * Counts the overlapped-but-unloaded columns with the non-loading
+	 * {@code getChunkNow} probe and admits only what the tick's remaining
+	 * budget covers. A refused touch is skipped for this tick and retried by
+	 * the next client packet or physics tick once loading catches up, so no
+	 * queue exists to bound and no replay can run for a logged-out player.
+	 * Loaded terrain always admits free. Anything but the vanilla server
+	 * thread bypasses (fail-open: region workers, client side, engine down).
+	 */
+	public static boolean admitPlayerMoveChunkTouch(ServerPlayer player, double dx, double dy, double dz) {
+		com.palordersoftworks.fabricfolia.scheduler.ChunkWorkBudget budget = moveBudget;
+		if (!moveBudgetEnabled || budget == null || player == null) {
+			return true;
+		}
+		if (!(player.level() instanceof ServerLevel level) || !ServerThreadDeferral.isServerThread()) {
+			return true;
+		}
+		if (!(level.getChunkSource() instanceof ServerChunkCache cache)) {
+			return true;
+		}
+		AABB box = player.getBoundingBox();
+		int minCX = chunkOf(Math.min(box.minX, box.minX + dx) - 1.0);
+		int maxCX = chunkOf(Math.max(box.maxX, box.maxX + dx) + 1.0);
+		int minCZ = chunkOf(Math.min(box.minZ, box.minZ + dz) - 1.0);
+		int maxCZ = chunkOf(Math.max(box.maxZ, box.maxZ + dz) + 1.0);
+		long spanX = (long) maxCX - minCX + 1;
+		long spanZ = (long) maxCZ - minCZ + 1;
+		if (spanX > 64 || spanZ > 64 || spanX * spanZ > 2048) {
+			return budget.tryAdmit(Integer.MAX_VALUE);
+		}
+		int remaining = budget.remaining();
+		int missing = 0;
+		for (int cx = minCX; cx <= maxCX; cx++) {
+			for (int cz = minCZ; cz <= maxCZ; cz++) {
+				if (cache.getChunkNow(cx, cz) == null) {
+					missing++;
+				if (missing > remaining) {
+						return budget.tryAdmit(missing);
+					}
+				}
+			}
+		}
+		return budget.tryAdmit(missing);
+	}
+
+	private static int chunkOf(double block) {
+		return (int) Math.floor(block / 16.0);
+	}
+
+	public static boolean moveBudgetArmed() {
+		return moveBudgetEnabled && moveBudget != null;
+	}
+
+	private static final ThreadLocal<Long> MOVE_START = new ThreadLocal<>();
+
+	public static void budgetTimingStart() {
+		if (moveBudgetEnabled && ServerThreadDeferral.isServerThread()) {
+			MOVE_START.set(Long.valueOf(System.nanoTime()));
+		}
+	}
+
+	public static void budgetTimingEnd() {
+		Long start = MOVE_START.get();
+		if (start != null) {
+			MOVE_START.remove();
+			noteAdmittedMoveCost(System.nanoTime() - start.longValue());
+		}
+	}
+
+	public static void noteAdmittedMoveCost(long nanos) {
+		com.palordersoftworks.fabricfolia.scheduler.ChunkWorkBudget budget = moveBudget;
+		if (moveBudgetEnabled && budget != null) {
+			budget.noteCost(nanos);
+		}
+	}
+
+	public static String moveBudgetLine() {
+		com.palordersoftworks.fabricfolia.scheduler.ChunkWorkBudget budget = moveBudget;
+		if (!moveBudgetEnabled || budget == null) {
+			return "move chunk budget: off";
+		}
+		return "move chunk budget: admitted=" + budget.admitted()
+				+ " admittedChunks=" + budget.admittedChunks()
+				+ " deferred=" + budget.deferred()
+				+ " ticksOver=" + budget.ticksOverBudget()
+				+ " cap=" + budget.perTick()
+				+ " remaining=" + budget.remaining()
+				+ " cooldown=" + budget.cooldown();
+	}
+
 	public static String metricsLine() {
 		return "player path: connection ticks staged=" + STAGED_CONNECTIONS.get()
 				+ ", deferred(transport closed)=" + DEFERRED_CLOSED_TRANSPORT_TICKS.get()
 				+ ", deferred(player invalid)=" + DEFERRED_INVALID_PLAYER_TICKS.get()
 				+ ", packet rehomes region=" + REHOME_REGION.get()
 				+ " server=" + REHOME_SERVER.get()
-				+ ", respawns server-thread=" + RESPAWN_COMMANDS.get();
+				+ ", respawns server-thread=" + RESPAWN_COMMANDS.get()
+				+ ", " + moveBudgetLine();
 	}
 
 	public static long closedTransportDeferredTicks() {

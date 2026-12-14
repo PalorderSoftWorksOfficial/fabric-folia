@@ -14,3 +14,4 @@
 - Clarify project status, compatibility limits, operator commands, configuration, and contributor guidance.
 - Capture crawl (`stall-crawl-*.log`) and watchdog-drift (`stall-drift-*.log`) burn-site dumps with measured top frames; diagnostics only, no watchdog or gameplay changes.
 - Add an automated fast-flight watchdog repro (protocol bot + RCON teleport storm, fresh world each run, loud crawl/kill verdict).
+- Add an opt-in per-tick movement chunk budget (`gameplay.move-chunk-budget`, default off; `gameplay.move-chunks-per-tick`, default 16) that refuses unbudgeted synchronous chunk generation for server-thread player movement and per-tick player physics, with a slow-generation cooldown, bounded memory (no queue; refused touches retry next tick), and an admitted/deferred/over-budget metrics line. The 300-hop teleport storm passes with the budget on (no watchdog kill, recovery TPS 20.00) and still kills with it off.

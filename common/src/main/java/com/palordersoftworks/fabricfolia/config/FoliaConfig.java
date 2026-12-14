@@ -248,6 +248,19 @@ public final class FoliaConfig {
 		return (Boolean) values.get(ConfigSchema.KEY_RANDOM_TICKS);
 	}
 
+	/**
+	 * @return whether the per-tick player-movement chunk budget is opted in
+	 * ({@code gameplay.move-chunk-budget}; default false = vanilla pacing).
+	 */
+	public boolean moveChunkBudget() {
+		return (Boolean) values.get(ConfigSchema.KEY_MOVE_CHUNK_BUDGET);
+	}
+
+	/** @return synchronous chunk generations admitted per movement tick. */
+	public int moveChunksPerTick() {
+		return (Integer) values.get(ConfigSchema.KEY_MOVE_CHUNKS_PER_TICK);
+	}
+
 	/** @return region section size N (NxN chunks, power of two). */
 	public int regionSectionSize() {
 		return (Integer) values.get(ConfigSchema.KEY_SECTION_SIZE);

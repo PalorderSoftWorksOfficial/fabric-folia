@@ -30,7 +30,7 @@ import threading
 import concurrent.futures
 import time
 
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 RUN_DIR = os.path.join(REPO, "fabric", "run")
 WORLD = os.path.join(RUN_DIR, "override-smoke-world")
 TMP = tempfile.gettempdir()
@@ -97,6 +97,34 @@ def port_busy(port):
         s.close()
 
 
+def set_experiment_flags(budget):
+    import re
+    cfg = os.path.join(RUN_DIR, "config", "fabric-folia.yml")
+    if not os.path.isfile(cfg):
+        print("REPRO_FAIL experiment flags need %s (boot once first)" % cfg, flush=True)
+        raise SystemExit(2)
+    with open(cfg, errors="replace") as f:
+        text = f.read()
+    if budget:
+        updated, n = re.subn(r"(?m)^(\s*)move-chunk-budget:.*$", r"\1move-chunk-budget: true", text)
+        if n == 0:
+            updated, m = re.subn(r"(?m)^gameplay:\s*$", "gameplay:\n  move-chunk-budget: true", updated, count=1)
+            if m == 0:
+                print("REPRO_FAIL no gameplay: section in %s" % cfg, flush=True)
+                raise SystemExit(2)
+        text = updated
+    else:
+        updated, n = re.subn(r"(?m)^(\s*)move-chunk-budget:.*$", r"\1move-chunk-budget: false", text)
+        text = updated
+    updated, p = re.subn(r"(?m)^(\s*)stage-player-path:.*$", r"\1stage-player-path: false", text)
+    if p == 0:
+        updated, m = re.subn(r"(?m)^gameplay:\s*$", "gameplay:\n  stage-player-path: false", updated, count=1)
+    with open(cfg, "w", newline="\n") as f:
+        f.write(updated)
+    print("[repro] experiment flags: gameplay.move-chunk-budget: %s," % ("true" if budget else "false")
+          + " gameplay.stage-player-path: false (server-thread movement path)", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--teleports", type=int, default=20)
@@ -108,6 +136,8 @@ def main():
     ap.add_argument("--boot-timeout", type=int, default=420)
     ap.add_argument("--stage", choices=["all", "storm"], default="all",
                       help="all: fresh world + boot + storm; storm: bot + storm only (server already up)")
+    ap.add_argument("--budget", action="store_true",
+                      help="enable gameplay.move-chunk-budget in the dev config before boot (all stage only)")
     args = ap.parse_args()
 
     # 1. fresh world: stop any dev server, delete the smoke world (skipped in storm stage)
@@ -123,13 +153,14 @@ def main():
                     break
                 time.sleep(2)
         sh(["./gradlew", "--stop"], timeout=180)
+        set_experiment_flags(args.budget)
         if os.path.isdir(WORLD):
             print("[repro] deleting fresh world: %s" % WORLD, flush=True)
             shutil.rmtree(WORLD, ignore_errors=True)
         probe_dir = os.path.join(RUN_DIR, "stall-probes")
         if os.path.isdir(probe_dir):
             for f in os.listdir(probe_dir):
-                if f.startswith("stall-crawl-"):
+                if f.startswith("stall-crawl-") or f.startswith("stall-drift-"):
                     os.remove(os.path.join(probe_dir, f))
 
     # 2. boot (skipped in storm stage: server is already up on a fresh world)
