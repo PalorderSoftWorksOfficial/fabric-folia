@@ -14,8 +14,10 @@ At startup Fabric Folia scans the installed mods and reports four things:
 
 1. **Measured** — mods whose interaction with Fabric Folia has been
    runtime-tested by the compatibility harness at specific versions
-   (results in COMPATIBILITY.md). Today: Lithium, C2ME, FerriteCore,
-   Krypton, VMP, ScalableLux.
+   (results in COMPATIBILITY.md). Tested 2026-12-14: Lithium, Krypton,
+   FerriteCore, Carpet, Spark, Chunky, C2ME, VMP (each with Fabric API
+   0.161.2+26.2 on Minecraft 26.2; ScalableLux was covered only by an
+   older September 2026 note, not by the current matrix).
 2. **Supported** — the mod's own metadata declares Fabric Folia support
    (see below for the declaration format).
 3. **Experimental** — the mod declares experimental/partial support. One

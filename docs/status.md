@@ -47,9 +47,9 @@ Current defect status: R1 teleport routing is **accepted at E3** (14 focused tes
 | Player ownership | The follow-up adds one world-qualified per-player owner decision shared by entity and connection slices, with tests for chunk movement, backpressure and a cross-world change fallback. Active-player gameplay, login, teleport and respawn cases still need live verification. |
 | Cross-world identity | Player-slice pins include a world key and cross-world capture falls back to vanilla-inline for the pair; teleport idempotence also uses world-qualified identity. Automated unit coverage exists, but successful cross-dimension live movement remains unverified. |
 | Runtime startup | The 2026-11-16 smoke is one startup of one deployed artifact and reported no mixin error. The log is external, not checked in against a commit, and no repeated boot of the exact release commit is recorded. |
-| Gameplay correctness | The 2026-11-16 smoke had no players connected. Entity, block entity, player, scheduled tick, random tick, teleport, respawn, unload and save paths still need disposable-world tests. |
+| Gameplay correctness | The 2026-11-16 smoke had no players connected. Since then, the 2026-12-14 compatibility matrix ran disposable-world scripted sessions (bot join/move/place/break, fresh-land teleport) on 9 combinations; longer soaks, unload/save and production-world tests still need doing. |
 | Performance | Need repeatable multi-region and one-hot-region benchmarks, p95/p99 quiesce measurements, and long-running backlog/memory soak. |
-| Compatibility | Need a version-pinned modpack matrix, including mods that assume main-thread execution. |
+| Compatibility | A 9-combination single-mod matrix passes (2026-12-14, see COMPATIBILITY.md). A version-pinned modpack matrix, including mods that assume main-thread execution, is still needed. |
 | Release review | Independent review of the exact release commit and all runtime evidence is required. |
 
 ## Release gates

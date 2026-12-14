@@ -6,7 +6,7 @@
 
 | Project status | Compatibility target | License |
 |---|---|---|
-| Experimental — not production-ready | Minecraft 26.2 · Fabric Loader 0.19.3+ · Fabric API 0.160.0+26.2 minimum (0.161.0+26.2 built and deployed) · Java 25+ | Apache-2.0 |
+| Experimental — not production-ready | Minecraft 26.2 · Fabric Loader 0.19.3+ · Fabric API 0.160.0+26.2 minimum (0.161.2+26.2 tested 2026-12-14) · Java 25+ | Apache-2.0 |
 
 Fabric-Folia explores running selected vanilla tick bodies in region-owned worker contexts while keeping vanilla's server-thread selection and ordering logic. It is a clean-room implementation; it is not Paper, Folia, or a drop-in replacement for either.
 
@@ -38,7 +38,7 @@ This distinction is important for performance expectations: a body moved to a re
 
 ## First run
 
-Install the built fabric-folia JAR on a dedicated Fabric server matching the pinned environment. Fabric Loader 0.19.3 is the declared minimum; Fabric API 0.160.0+26.2 is the declared minimum, and the build and 2026-11-16 smoke deployment used 0.161.0+26.2. The normal configuration is generated at config/fabric-folia.yml.
+Install the built fabric-folia JAR on a dedicated Fabric server matching the pinned environment. Fabric Loader 0.19.3 is the declared minimum; Fabric API 0.160.0+26.2 is the declared minimum, and the 2026-12-14 compatibility matrix ran on 0.161.2+26.2. The normal configuration is generated at config/fabric-folia.yml.
 
 The safe defaults keep entity, block-entity, scheduled-tick, random-tick, and player-path execution on the vanilla server thread. The engine, API facade, diagnostics, region ownership services, and safe optimization patches remain available.
 
@@ -52,9 +52,32 @@ After testing in a disposable world, an operator can opt into the experimental p
 | patches.minecraft.chunk-tick-optimization | false | Keeps block entities and scheduled block/fluid ticks on the server thread |
 | patches.minecraft.random-tick-optimization | false | Keeps random ticks on the server thread |
 | gameplay.stage-player-path | false | Keeps player physics and interaction processing on the server thread |
+| gameplay.move-chunk-budget | false | Opt-in per-tick chunk-work budget for player movement; when on, fast travel into fresh land paces to chunk-loading speed instead of stalling the server thread (see below) |
+| gameplay.move-chunks-per-tick | 16 | Sync chunk touches admitted per tick while the budget is on (validated 1-256) |
 | general.regionized-random-ticks | false | Master gate for the separate random-tick interception |
 
 Restart the server after changing these settings. There is no /folia config or /folia reload command. The generated file contains the typed options and their defaults; see the [configuration reference](docs/configuration.md).
+
+### Movement chunk budget
+
+Fast travel into fresh land used to kill the server inside synchronous chunk generation (watchdog kill with the server thread parked in chunk loading). With `gameplay.move-chunk-budget` on, the server admits only a bounded amount of chunk work per tick for player movement and per-tick player physics; refused work is skipped for the tick and retried on a later tick, so travel speed becomes backpressure instead of a crash. Loaded terrain always runs at full speed; the default-off profile is unchanged. Proven by `tools/freebuff/qa/fast_flight_repro.py`: a 300-hop teleport storm passes with the budget on (recovery TPS 20.00) and still watchdog-kills with it off.
+
+## Build
+
+JDK 25 and the checked-in wrapper. Full check (tests for all three modules, then the build):
+
+```
+./gradlew :common:test :fabric:test :api:test build --stacktrace
+```
+
+The server mod JAR lands in `fabric/build/libs/`. See [TESTING.md](TESTING.md) for the validation protocol.
+
+## QA tools
+
+Two repeatable harnesses live in `tools/freebuff/qa/` (run from the repo root):
+
+- `fast_flight_repro.py` — teleport storm into fresh land; proves the movement chunk budget (`--budget` passes, without it kills). See `tools/freebuff/qa/workloads/fast-flight.txt`.
+- `compat_matrix.py` — boots FabricFolia + Fabric API + one target mod per row and drives a scripted session (bot join/walk/place/break, fresh-land teleport, TPS sample, clean stop). One command runs the whole matrix; a row fails loudly with the mod name and the exact error.
 
 ## Operator commands
 
@@ -70,10 +93,15 @@ The public Java API is built as a standalone fabric-folia-api artifact. The curr
 
 - [Project status and release gates](docs/status.md)
 - [Architecture](ARCHITECTURE.md)
+- [Regions](REGIONS.md)
 - [Configuration reference](docs/configuration.md)
 - [Threading model](THREADING.md)
 - [Testing and validation](TESTING.md)
-- [Compatibility notes](COMPATIBILITY.md)
+- [Compatibility matrix](COMPATIBILITY.md)
+- [Mixin inventory](MIXINS.md)
+- [Troubleshooting](TROUBLESHOOTING.md)
+- [Changelog](CHANGELOG.md)
+- [Living handoff and verified facts](FREEBUFF.md)
 - [Folia parity ledger](docs/folia-parity.md)
 - [All documentation](docs/index.md)
 
