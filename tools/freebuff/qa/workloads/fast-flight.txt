@@ -1,0 +1,18 @@
+CMD time query gametime
+CMD tp ProbeBot 3000 200 0
+WAIT 2
+CMD time query gametime
+CMD tp ProbeBot 6000 200 0
+WAIT 2
+CMD time query gametime
+CMD tp ProbeBot 9000 200 0
+WAIT 2
+CMD time query gametime
+CMD tp ProbeBot 12000 200 0
+WAIT 2
+CMD time query gametime
+CMD tp ProbeBot 15000 200 0
+WAIT 2
+CMD time query gametime
+CMD folia metrics
+CMD time query gametime

@@ -13,6 +13,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
 class StallProbeTest {
 
 	@TempDir
@@ -79,6 +83,72 @@ class StallProbeTest {
 		assertTrue(Files.exists(newer));
 	}
 	
+	@Test
+	void crawlVerdictWarnsBelowTwoTps() {
+		assertTrue(StallProbe.isCrawl(0.0));
+		assertTrue(StallProbe.isCrawl(1.99));
+		assertFalse(StallProbe.isCrawl(2.0));
+		assertFalse(StallProbe.isCrawl(20.0));
+	}
+
+	@Test
+	void topServerFramesNamesInnermostCallsFirst() {
+		Map<Thread, StackTraceElement[]> stacks = new HashMap<>();
+		stacks.put(new Thread("Server thread"), new StackTraceElement[] {
+					new StackTraceElement("net.minecraft.server.level.ChunkMap", "tick", "ChunkMap.java", 1),
+					new StackTraceElement("net.minecraft.server.level.DistanceManager", "runAllUpdates",
+							"DistanceManager.java", 2),
+					new StackTraceElement("java.lang.Thread", "park", "Thread.java", 3),
+		});
+		stacks.put(new Thread("FabricFolia-worker-1"), new StackTraceElement[0]);
+		assertEquals(List.of("ChunkMap.tick", "DistanceManager.runAllUpdates"),
+				StallProbe.topServerFrames(stacks, 2));
+	}
+
+	@Test
+	void topServerFramesEmptyWithoutServerThread() {
+		assertTrue(StallProbe.topServerFrames(Map.of(), 4).isEmpty());
+		assertTrue(StallProbe.topServerFrames(null, 4).isEmpty());
+	}
+
+	@Test
+	void crawlMessageReportsEvidenceNeverPresumedCause() {
+		String on = StallProbe.crawlMessage(0.0,
+				List.of("ChunkMap.tick", "DistanceManager.runAllUpdates"), "stall-crawl-x.log", true);
+		assertTrue(on.contains("0.00 TPS"));
+		assertTrue(on.contains("ChunkMap.tick"));
+		assertTrue(on.contains("stall-crawl-x.log"));
+		assertTrue(on.contains("Regionized execution is ON"));
+		assertFalse(on.contains("entity-clump"));
+		assertTrue(!on.contains("enable regionized execution") && !on.contains("enable it"), on);
+		String off = StallProbe.crawlMessage(1.5, List.of(), "<write failed>", false);
+		assertTrue(off.contains("<unsampled>"));
+		assertTrue(off.contains("Regionized execution is OFF"));
+		assertTrue(off.contains("Do not enable staged gameplay"));
+	}
+
+	@Test
+	void driftVerdictWarnsAtThirtySeconds() {
+		assertFalse(StallProbe.isDrift(29_999_999_999L));
+		assertTrue(StallProbe.isDrift(30_000_000_000L));
+		assertTrue(StallProbe.isDrift(59_000_000_000L));
+		assertFalse(StallProbe.isDrift(0L));
+	}
+
+	@Test
+	void driftMessageReportsEvidenceNeverPresumedCause() {
+		String msg = StallProbe.driftMessage(31.5,
+				List.of("ServerChunkCache.getChunk", "Entity.move"), "stall-drift-x.log");
+		assertTrue(msg.contains("31.5s"));
+		assertTrue(msg.contains("kill at 60s"));
+		assertTrue(msg.contains("ServerChunkCache.getChunk"));
+		assertTrue(msg.contains("stall-drift-x.log"));
+		assertFalse(msg.contains("entity-clump"));
+		assertTrue(msg.contains("Do not enable staged gameplay"));
+		String unsampled = StallProbe.driftMessage(45.0, List.of(), "<write failed>");
+		assertTrue(unsampled.contains("<unsampled>"));
+	}
+
 	private List<String> listNames() throws IOException {
 		try (var files = Files.list(tempDir)) {
 			return files.map(path -> path.getFileName().toString()).sorted().toList();

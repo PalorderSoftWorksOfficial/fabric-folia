@@ -1,9 +1,11 @@
 package com.palordersoftworks.fabricfolia.engine;
 
 import com.palordersoftworks.fabricfolia.console.Console;
+import com.palordersoftworks.fabricfolia.patches.PatchRegistry;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Util;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.entity.EntitySection;
 import net.minecraft.world.level.entity.EntitySectionStorage;
@@ -32,8 +34,18 @@ import java.util.Map;
  * ~1.67 TPS, so 26.2's drift-based watchdog (kill iff now−nextTickTime>60s,
  * re-based only every 100 ticks) kills the server with the misleading
  * "A single server tick took…" wording and NO warnings in between; the probe
- * warns up front. Diagnostics only: never touches game state, never
- * suppresses the failure itself.
+ * warns up front WITH a stack dump of the burn site (the frozen-tick dump
+ * never fires for a crawl, since tickCount advances) and a message that
+ * reports the measured frames — never a presumed cause.
+ * (3) the same kill reached WITHOUT a 30s sub-2-TPS window: periodic
+ * multi-second stalls (fast travel into fresh terrain) accumulate drift
+ * while the windowed TPS stays above the crawl line, so (2) never fires
+ * before the 60s kill — seen live 2026-12-14 (RCON tp storm, watchdog
+ * crash naming getChunk/managedBlock under Entity.move). The probe also
+ * watches the watchdog's own clock (now−getNextTickTime, same getter and
+ * same Util.getNanos clock the watchdog uses) and dumps at 30s drift —
+ * about 30s before the kill. Diagnostics only: never touches game state,
+ * never suppresses the failure itself.
  */
 public final class StallProbe {
 
@@ -52,6 +64,14 @@ public final class StallProbe {
 	 */
 	private static final double CRAWL_KILL_TPS = 2.0;
 	private static final long CRAWL_WINDOW_NANOS = 30_000_000_000L;
+	/**
+	 * Drift trajectory (same clock the 26.2 watchdog kills on:
+	 * Util.getNanos() − getNextTickTime() > 60s). Warn + dump at 30s so a
+	 * kill by accumulated stalls is captured even when no 30s window ever
+	 * reads sub-2 TPS. Clears below 10s (hysteresis against catch-up noise).
+	 */
+	private static final long DRIFT_WARN_NANOS = 30_000_000_000L;
+	private static final long DRIFT_CLEAR_NANOS = 10_000_000_000L;
 	private static final int MAX_SECTIONS_REPORTED = 25;
 
 	private static volatile Thread thread;
@@ -107,6 +127,7 @@ public final class StallProbe {
 		int crawlTickBase = -1;
 		long crawlWindowStart = 0;
 		boolean crawlReported = false;
+		boolean driftReported = false;
 		while (!stop) {
 			try {
 				Thread.sleep(POLL_MILLIS);
@@ -124,6 +145,7 @@ public final class StallProbe {
 					crawlTickBase = tick;
 					crawlWindowStart = now;
 					crawlReported = false;
+					driftReported = false;
 					continue;
 				}
 				if (access != null && isIntentionallyPaused(server, access)) {
@@ -134,6 +156,7 @@ public final class StallProbe {
 					crawlTickBase = tick;
 					crawlWindowStart = now;
 					crawlReported = false;
+					driftReported = false;
 					continue;
 				}
 				if (crawlTickBase < 0) {
@@ -141,20 +164,41 @@ public final class StallProbe {
 					crawlWindowStart = now;
 				} else if (now - crawlWindowStart >= CRAWL_WINDOW_NANOS) {
 					double tps = (tick - crawlTickBase) * 1_000_000_000.0 / (now - crawlWindowStart);
-					if (tps < CRAWL_KILL_TPS && !crawlReported) {
+					if (isCrawl(tps) && !crawlReported) {
 						crawlReported = true;
-						Console.error("StallProbe: sustained crawl at " + String.format(java.util.Locale.ROOT, "%.2f", tps)
-								+ " TPS — the tick loop is PROGRESSING (not hung), but below ~1.67 TPS the "
-								+ "watchdog's 100-tick re-base cannot cap its 60s drift limit: a kill is on "
-								+ "this trajectory. Capture a profiler sample and inspect the server-thread "
-								+ "hot path; do not enable staged gameplay unless the installed mods and "
-								+ "contraptions are compatible with region-worker execution.");
-					} else if (tps >= CRAWL_KILL_TPS && crawlReported) {
+						// A crawl is NOT a hang: tickCount advances, so the
+						// frozen-tick dump below never fires and previously
+						// this path captured zero evidence while blaming
+						// entity clumps. Capture the burn site now: the
+						// server thread's stack shows exactly where ticks
+						// burn (chunk generation, move(), quiesce, ...).
+						Map<Thread, StackTraceElement[]> stacks = Thread.getAllStackTraces();
+						Path crawlFile = dump("crawl", server, access, tick,
+								(now - crawlWindowStart) / 1_000_000, stacks);
+						Console.error(crawlMessage(tps, topServerFrames(stacks, 4),
+								crawlFile == null ? "<write failed>" : crawlFile.toString(),
+								PatchRegistry.isEnabled("regionize-chunk-load")));
+					} else if (!isCrawl(tps) && crawlReported) {
 						crawlReported = false;
 						Console.error("StallProbe: tick rate recovered (" + String.format(java.util.Locale.ROOT, "%.2f", tps) + " TPS)");
 					}
 					crawlTickBase = tick;
 					crawlWindowStart = now;
+				}
+				// Drift trajectory: the watchdog's own clock. Fires on kills by
+				// accumulated stalls that never trip the 30s TPS window above.
+				long driftNanos = Util.getNanos() - server.getNextTickTime();
+				if (isDrift(driftNanos) && !driftReported) {
+					driftReported = true;
+					Map<Thread, StackTraceElement[]> stacks = Thread.getAllStackTraces();
+					Path driftFile = dump("drift", server, access, tick,
+							driftNanos / 1_000_000, stacks);
+					Console.error(driftMessage(driftNanos / 1_000_000_000.0,
+							topServerFrames(stacks, 4),
+							driftFile == null ? "<write failed>" : driftFile.toString()));
+				} else if (driftNanos < DRIFT_CLEAR_NANOS && driftReported) {
+					driftReported = false;
+					Console.error("StallProbe: tick drift recovered (" + String.format(java.util.Locale.ROOT, "%.1f", driftNanos / 1_000_000_000.0) + "s)");
 				}
 				if (tick != lastTick) {
 					if (reported) {
@@ -166,11 +210,11 @@ public final class StallProbe {
 					lastProgress = now;
 					continue;
 				}
-				long stalled = (now - lastProgress) / 1_000_000;
+								long stalled = (now - lastProgress) / 1_000_000;
 				if (stalled >= STALL_MILLIS && now - lastDump >= DUMP_GAP_MILLIS) {
 					lastDump = now;
 					reported = true;
-					Path file = dump(server, access, tick, stalled);
+				Path file = dump("stall", server, access, tick, stalled, Thread.getAllStackTraces());
 					if (file == null) {
 						Console.error("StallProbe: tick stalled " + stalled + "ms without progress; evidence could not be written");
 					} else {
@@ -245,12 +289,110 @@ public final class StallProbe {
 		}
 	}
 
-	private static Path dump(MinecraftServer server, Access access, int tick, long stalledMillis) {
+	/**
+	 * @return true when {@code tps} is on the watchdog-kill trajectory
+	 * (below the 2.0 warning line; the kill itself needs &lt; ~1.67).
+	 */
+	static boolean isCrawl(double tps) {
+		return tps < CRAWL_KILL_TPS;
+	}
+
+	/**
+	 * @return true when the watchdog's own clock is on the kill trajectory
+	 * (26.2 kills past 60s drift; warn at 30s so accumulated stalls are
+	 * captured even when no TPS window ever reads sub-2).
+	 */
+	static boolean isDrift(long driftNanos) {
+		return driftNanos >= DRIFT_WARN_NANOS;
+	}
+
+	/**
+	 * The drift report: measured seconds of watchdog drift, the sampled burn
+	 * site, and the dump file — never a presumed cause. Points at the same
+	 * mitigations as the crawl report: the kill it precedes is the 60s
+	 * drift kill, and fast travel into fresh terrain burns per-tick chunk
+	 * generation on the server thread either way.
+	 */
+	static String driftMessage(double driftSeconds, List<String> topFrames, String dumpPath) {
+		StringBuilder sb = new StringBuilder(512);
+		sb.append("StallProbe: watchdog drift at ")
+			.append(String.format(java.util.Locale.ROOT, "%.1f", driftSeconds))
+			.append("s (kill at 60s) — accumulated stalls, not one hung tick. Burn site "
+					+ "(server thread top frames): ")
+			.append(topFrames.isEmpty() ? "<unsampled>" : String.join(" < ", topFrames))
+			.append(". Evidence -> ").append(dumpPath).append(". ");
+		sb.append("Pre-generate the world or lower view/simulation distance; "
+				+ "see the dump's server-thread stack for the exact burn site. "
+				+ "Do not enable staged gameplay unless the installed mods and "
+				+ "contraptions are compatible with region-worker execution.");
+		return sb.toString();
+	}
+
+	/**
+	 * Top-of-stack summary of the server thread for the crawl message: the
+	 * frames that name where ticks burn, most-recent call first, outer
+	 * frames omitted. Empty when the server thread was not sampled.
+	 */
+	static List<String> topServerFrames(Map<Thread, StackTraceElement[]> stacks, int limit) {
+		if (stacks == null) {
+			return List.of();
+		}
+		for (Map.Entry<Thread, StackTraceElement[]> e : stacks.entrySet()) {
+			if (!e.getKey().getName().equals("Server thread")) {
+				continue;
+			}
+			List<String> frames = new ArrayList<>();
+			for (StackTraceElement el : e.getValue()) {
+				if (frames.size() >= limit) {
+					break;
+				}
+				String cls = el.getClassName();
+				frames.add(cls.substring(cls.lastIndexOf('.') + 1) + "." + el.getMethodName());
+			}
+			return frames;
+		}
+		return List.of();
+	}
+
+	/**
+	 * The crawl report: measured TPS, the sampled burn site, and the dump
+	 * file — never a presumed cause. The mitigation hint depends on whether
+	 * regionized execution is actually active: suggesting it when it is
+	 * already on (the fast-travel chunk-generation storm runs on the
+	 * server thread either way) burned a real debugging session.
+	 */
+	static String crawlMessage(double tps, List<String> topFrames, String dumpPath, boolean regionized) {
+		StringBuilder sb = new StringBuilder(512);
+		sb.append("StallProbe: sustained crawl at ")
+				.append(String.format(java.util.Locale.ROOT, "%.2f", tps))
+				.append(" TPS — the tick loop is PROGRESSING (not hung), but below ~1.67 TPS the "
+						+ "watchdog's 100-tick re-base cannot cap its 60s drift limit: a kill is on "
+						+ "this trajectory. Burn site (server thread top frames): ")
+				.append(topFrames.isEmpty() ? "<unsampled>" : String.join(" < ", topFrames))
+				.append(". Evidence -> ").append(dumpPath).append(". ");
+		if (regionized) {
+			sb.append("Regionized execution is ON: per-tick chunk generation/loading for "
+					+ "fast travel still runs on the server thread. Pre-generate the world, "
+					+ "lower view/simulation distance, or raise max-tick-time; see the dump's "
+					+ "server-thread stack for the exact burn site.");
+		} else {
+			sb.append("Regionized execution is OFF: pre-generate the world or lower "
+					+ "view/simulation distance; see the dump's server-thread stack for the "
+					+ "exact burn site. Do not enable staged gameplay unless the installed mods and "
+					+ "contraptions are compatible with region-worker execution.");
+		}
+		return sb.toString();
+	}
+
+	private static Path dump(String kind, MinecraftServer server, Access access, int tick, long stalledMillis,
+			Map<Thread, StackTraceElement[]> stacks) {
 		StringBuilder sb = new StringBuilder(64 * 1024);
-		sb.append("stall=").append(stalledMillis).append("ms tickCount=").append(tick)
+		sb.append(kind).append('=').append(stalledMillis).append("ms tickCount=").append(tick)
 				.append(" at ").append(LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)).append('\n');
 		try {
-			Map<Thread, StackTraceElement[]> stacks = Thread.getAllStackTraces();
+			if (stacks == null) {
+				stacks = Thread.getAllStackTraces();
+			}
 			StackTraceElement[] serverStack = null;
 			for (Map.Entry<Thread, StackTraceElement[]> e : stacks.entrySet()) {
 				Thread th = e.getKey();
@@ -281,8 +423,8 @@ public final class StallProbe {
 		try {
 			Path dir = Path.of("stall-probes");
 			Files.createDirectories(dir);
-			Path file = dir.resolve("stall-" + LocalDateTime.now()
-					.format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")) + ".log");
+			Path file = dir.resolve("stall-" + ("stall".equals(kind) ? "" : kind + "-")
+					+ LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")) + ".log");
 			String output = sb.length() > MAX_DUMP_CHARS
 					? sb.substring(0, MAX_DUMP_CHARS) + "\n[diagnostic output truncated]\n"
 					: sb.toString();
