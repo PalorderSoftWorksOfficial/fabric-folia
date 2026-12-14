@@ -28,6 +28,10 @@ Thumbs.db
 *.log
 
 # Compat harness: assembled server instances are regenerable artifacts
+# Compat harness: downloaded mod jars + bytecode cache are regenerable
+# (compat_matrix.py re-downloads the pinned jars when missing)
+tools/freebuff/qa/compat-mods/
+tools/freebuff/qa/__pycache__/
 # (compat/validate.py assemble() rebuilds them cold on every run) — never
 # commit server worlds or stale mod jars; a committed jar once shadowed a
 # fresh build in the instance mods dir.
